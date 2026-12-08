@@ -13,11 +13,12 @@ Every endpoint is a `GET` to `https://unplayed.smx.tools/`, configured with quer
 | Parameter | Values | |
 |---|---|---|
 | `user` | a StepManiaX username | required; case-insensitive |
-| `mode` | `beginner`, `easy`, `hard`, `wild`, `dual`, `full` | leave it off to get a summary of all modes |
+| `mode` | `beginner`, `easy`, `hard`, `wild`, `dual`, `full`, or the presets `single` / `double` | leave it off to get a summary of all modes; combine several with commas (`easy,hard,wild`) or repeated `mode=` params |
+| `level` | a chart level (`12`) or inclusive range (`10-14`) | filters every view, including the summary counts |
 | `format` | `json`, `csv`, `html` | defaults to HTML for browsers and JSON for everything else |
 | `details` | `true` | all-modes JSON only; includes every mode's chart lists |
 
-Each mode includes its "+" difficulties, so `easy` covers easy and easy+. Only charts currently enabled in the game are counted.
+Each mode includes its "+" difficulties, so `easy` covers easy and easy+. Only charts currently enabled in the game are counted. `single` is beginner + easy + hard + wild; `double` is dual + full.
 
 ### All-modes summary
 
@@ -34,7 +35,7 @@ Each mode includes its "+" difficulties, so `easy` covers easy and easy+. Only c
 }
 ```
 
-`failed_count` counts charts played but never passed, and it's part of `played_count`. Add `&details=true` to expand each entry under `modes` into the full single-mode payload below, so one request returns every mode's lists.
+`failed_count` counts charts played but never passed, and it's part of `played_count`. The response also carries `level` (`{ "min": 12, "max": 12 }`, or `null` when unfiltered). Add `&details=true` to expand each entry under `modes` into the full single-mode payload below, so one request returns every mode's lists.
 
 ### One mode
 
@@ -44,6 +45,8 @@ Each mode includes its "+" difficulties, so `easy` covers easy and easy+. Only c
 {
   "user": "NAME",
   "mode": "wild",
+  "modes": ["wild"],
+  "level": null,
   "played_count": 561,
   "unplayed_count": 0,
   "failed_count": 1,
@@ -62,6 +65,12 @@ Each mode includes its "+" difficulties, so `easy` covers easy and easy+. Only c
 ```
 
 `unplayed` entries have the same fields, minus `score`. `diff` is the display name, e.g. `hard+`, and `jacket` is `null` when a song has no cover art.
+
+### Several modes, or one level across categories
+
+`/?user=NAME&mode=single&level=12&format=json`
+
+Passing more than one mode returns one merged list in the same shape as a single mode: every unplayed and not-passed level-12 chart on a single pad, here. `mode` echoes the canonical request (a mode name, a preset name, or a comma-joined list) and `modes` is the expanded list. Use `diff` on each chart to tell the categories apart. Filtering happens server-side, so the response holds only the charts asked for.
 
 `&format=csv` returns just the unplayed list, with columns `title,artist,lvl,diff`.
 
@@ -87,7 +96,7 @@ Ties share a rank ("1224" ranking). If the player hasn't scored this week, `rank
 
 ### Errors
 
-A bad request, such as a missing `user` or an unknown `mode`, gets HTTP 400 with `{ "error": "..." }`.
+A bad request, such as a missing `user`, an unknown `mode` or a malformed `level`, gets HTTP 400 with `{ "error": "..." }`.
 
 ## Development
 

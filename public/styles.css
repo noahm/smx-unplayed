@@ -139,3 +139,26 @@ h1 .u { color: #fff; }
 @media (max-width: 480px) {
   .grid { grid-template-columns: repeat(auto-fill, minmax(46%, 1fr)); }
 }
+.levelnote { font-size: .85rem; color: #8b93a7; margin-top: 4px; }
+.combine { margin-top: 8px; }
+.combine-hint { font-size: .85rem; color: #8b93a7; margin: 6px 0 12px; }
+.combo-presets { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.combo-preset, .combo-mode {
+  display: inline-flex; align-items: center; background: #161a23;
+  border: 1px solid #232a38; border-radius: 999px; padding: 6px 13px;
+  font-size: .85rem; font-weight: 600; color: #cbd5e1; text-transform: capitalize;
+}
+.combo-preset:hover, .combo-mode:hover { border-color: #3a4a66; text-decoration: none; }
+.combo-mode { cursor: pointer; gap: 6px; }
+.combo-mode input { margin: 0; accent-color: #5cc8ff; }
+.combo-mode .dicon.sm { margin-right: 0; }
+.combo-mode:has(input:checked) { border-color: #5cc8ff; color: #fff; }
+.combo-modes { display: flex; flex-wrap: wrap; gap: 8px; }
+.combo-go { display: flex; gap: 8px; margin-top: 12px; }
+.combo-go select, .combo-go button {
+  font: inherit; font-size: .9rem; border-radius: 10px; padding: 8px 12px;
+}
+.combo-go select { background: #0d0f14; color: #e7e9ee; border: 1px solid #2b3343; }
+.combo-go button { border: 0; background: #5cc8ff; color: #06121c; font-weight: 700; cursor: pointer; }
+.combo-go button:hover { background: #7ad4ff; }
+.dicon.sm + .dicon.sm { margin-left: -.2em; }

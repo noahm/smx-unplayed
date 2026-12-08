@@ -1,12 +1,18 @@
 /**
  * SMX Unplayed Songs API
  *
- * GET /?user=USERNAME[&mode=GAMEMODE][&format=html|json|csv][&details=true]
+ * GET /?user=USERNAME[&mode=GAMEMODE][&level=N|MIN-MAX][&format=html|json|csv][&details=true]
  *
- * mode options: beginner, easy, hard, wild, dual, full
- * If mode is omitted, returns unplayed counts for all modes. Add details=true
- * (JSON only) to also include each mode's full unplayed/failed chart lists, so
- * every entry under `modes` matches the shape of a single-mode JSON response.
+ * mode options: beginner, easy, hard, wild, dual, full, or the presets single
+ * (beginner+easy+hard+wild) and double (dual+full). Several may be combined
+ * (`mode=easy,hard,wild`, or repeated `mode=` params) for one merged list, the
+ * cross-category view. If mode is omitted, returns unplayed counts for all
+ * modes. Add details=true (JSON only) to also include each mode's full
+ * unplayed/failed chart lists, so every entry under `modes` matches the shape
+ * of a single-mode JSON response.
+ *
+ * level narrows every view (lists, counts, summary) to one chart level or an
+ * inclusive range, filtered server-side so callers only receive what they want.
  *
  * format options:
  *   html  rich, responsive page with jacket art (default for web browsers)
@@ -26,8 +32,11 @@ import {
   computeSummary,
   computeUnplayed,
   getBests,
+  chartLevels,
   getChartData,
-  type Mode,
+  modeParamValue,
+  parseLevel,
+  parseModes,
   VALID_MODES,
 } from "./data.ts";
 import { getLeaderboard, getUserPosition, periodBounds, round2 } from "./leaderboard.ts";
@@ -64,7 +73,6 @@ export default async function handler(req: Request): Promise<Response> {
   const url = new URL(req.url);
 
   const user = url.searchParams.get("user")?.trim();
-  const modeParam = url.searchParams.get("mode")?.trim().toLowerCase();
   const format = url.searchParams.get("format")?.trim().toLowerCase();
   const detailsParam = url.searchParams.get("details")?.trim().toLowerCase();
   const details = detailsParam === "true" || detailsParam === "1";
@@ -103,24 +111,31 @@ export default async function handler(req: Request): Promise<Response> {
     return apiJson({ error: "Missing required query param: user" }, { status: 400 });
   }
 
-  if (modeParam && !VALID_MODES.includes(modeParam as Mode)) {
-    const msg = `Invalid mode. Must be one of: ${VALID_MODES.join(", ")}`;
-    if (wantsHtml) return renderInvalidMode(user, msg);
-    return apiJson({ error: msg }, { status: 400 });
-  }
+  const badRequest = (msg: string) =>
+    wantsHtml ? renderInvalidMode(user, msg) : apiJson({ error: msg }, { status: 400 });
 
-  const mode = modeParam as Mode | undefined;
+  const parsedModes = parseModes(url.searchParams.getAll("mode"));
+  if ("error" in parsedModes) return badRequest(parsedModes.error);
+  const { modes } = parsedModes;
 
-  if (mode) {
+  const parsedLevel = parseLevel(url.searchParams.get("level"));
+  if (parsedLevel && "error" in parsedLevel) return badRequest(parsedLevel.error);
+  const level = parsedLevel;
+
+  if (modes.length) {
     const [data, bests] = await Promise.all([getChartData(), getBests(user)]);
-    const result = computeUnplayed(data, mode, bests);
+    const result = computeUnplayed(data, modes, bests, level);
 
-    if (wantsHtml) return renderModePage(user, mode, result);
+    if (wantsHtml) return renderModePage(user, modes, level, result);
     if (format === "csv") return renderModeCsv(result.unplayed);
 
     return apiJson({
       user,
-      mode,
+      // Canonical form of the request: a single mode name, a preset name, or a
+      // comma-joined list; `modes` is always the expanded list.
+      mode: modeParamValue(modes),
+      modes,
+      level,
       played_count: result.playedCount,
       unplayed_count: result.unplayed.length,
       failed_count: result.failed.length,
@@ -131,9 +146,9 @@ export default async function handler(req: Request): Promise<Response> {
   }
 
   const [data, bests] = await Promise.all([getChartData(), getBests(user)]);
-  const result = computeSummary(data, bests);
+  const result = computeSummary(data, bests, level);
 
-  if (wantsHtml) return renderSummaryPage(user, result);
+  if (wantsHtml) return renderSummaryPage(user, result, level, chartLevels(data));
 
   // With details=true, expand each mode into its full single-mode payload
   // (counts plus the unplayed/failed chart lists) so callers can pull every
@@ -142,7 +157,7 @@ export default async function handler(req: Request): Promise<Response> {
   if (details) {
     const modes: Record<string, unknown> = {};
     for (const m of VALID_MODES) {
-      const r = computeUnplayed(data, m, bests);
+      const r = computeUnplayed(data, [m], bests, level);
       modes[m] = {
         played_count: r.playedCount,
         unplayed_count: r.unplayed.length,
@@ -151,8 +166,8 @@ export default async function handler(req: Request): Promise<Response> {
         failed: r.failed.map(toJsonChart),
       };
     }
-    return apiJson({ user, total_unplayed: result.totalUnplayed, modes });
+    return apiJson({ user, level, total_unplayed: result.totalUnplayed, modes });
   }
 
-  return apiJson({ user, total_unplayed: result.totalUnplayed, modes: result.summary });
+  return apiJson({ user, level, total_unplayed: result.totalUnplayed, modes: result.summary });
 }

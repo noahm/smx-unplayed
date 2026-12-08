@@ -8,7 +8,10 @@
  */
 
 import {
+  type LevelRange,
   type Mode,
+  MODE_PRESETS,
+  modeParamValue,
   type ModeResult,
   type SummaryResult,
   type UnplayedChart,
@@ -20,6 +23,37 @@ import { MODE_ICONS } from "./icons.ts";
 // the default is the larger mode-card variant.
 function diffIcon(mode: Mode, sm = false): string {
   return `<span class="dicon${sm ? " sm" : ""}" aria-hidden="true">${MODE_ICONS[mode]}</span>`;
+}
+
+// Human label for a mode list: "hard", "easy + hard + wild", or a preset's
+// friendly name when the list is exactly that preset.
+const PRESET_LABELS: Record<string, string> = { single: "singles", double: "doubles" };
+function modesLabel(modes: readonly Mode[]): string {
+  const v = modeParamValue(modes);
+  return PRESET_LABELS[v] ?? modes.join(" + ");
+}
+
+// "Lv 12" or "Lv 10–14".
+function levelLabel(level: LevelRange): string {
+  return level.min === level.max ? `Lv ${level.min}` : `Lv ${level.min}–${level.max}`;
+}
+
+// The `level` query value for a range ("12" or "10-14").
+function levelParam(level: LevelRange): string {
+  return level.min === level.max ? String(level.min) : `${level.min}-${level.max}`;
+}
+
+// Build a same-page query string. Commas in the mode list are left readable.
+function pageHref(
+  user: string,
+  modes?: readonly Mode[] | null,
+  level?: LevelRange | null,
+  extra = "",
+): string {
+  let q = `?user=${encodeURIComponent(user)}`;
+  if (modes?.length) q += `&mode=${modeParamValue(modes)}`;
+  if (level) q += `&level=${levelParam(level)}`;
+  return q + extra;
 }
 
 // Percent of a mode's charts done, as a display string. We never round up to
@@ -49,6 +83,8 @@ function levelTabs(unplayed: UnplayedChart[]): string {
   if (!unplayed.length) return "";
   const counts = new Map<number, number>();
   for (const c of unplayed) counts.set(c.lvl, (counts.get(c.lvl) ?? 0) + 1);
+  // One level (e.g. a ?level=12 page) would only repeat "All": skip the bar.
+  if (counts.size < 2) return "";
   const levels = [...counts.keys()].sort((a, b) => a - b);
   const tab = (lvl: string, label: string, count: number, active: boolean) =>
     `<button type="button" class="lvltab${active ? " active" : ""}" ` +
@@ -262,14 +298,21 @@ const TAB_SCRIPT = `<script>
 })();
 </script>`;
 
-export function renderModePage(user: string, mode: Mode, result: ModeResult): Response {
+export function renderModePage(
+  user: string,
+  modes: readonly Mode[],
+  level: LevelRange | null,
+  result: ModeResult,
+): Response {
   const { unplayed, failed, playedCount } = result;
-  const enc = encodeURIComponent(user);
   const total = playedCount + unplayed.length;
   const passed = playedCount - failed.length;
-  const crumbs = `<div class="crumbs"><a href="?user=${enc}">← all modes</a></div>`;
+  const label = modesLabel(modes) + (level ? ` · ${levelLabel(level)}` : "");
+  const crumbs = `<div class="crumbs"><a href="${pageHref(user, null, level)}">← all modes</a></div>`;
+  // One icon per mode; a combined view shows them side by side.
+  const icons = modes.map((m) => diffIcon(m, true)).join("");
   const header = `<header class="page">${crumbs}` +
-    `<h1>${diffIcon(mode, true)}<span class="u">${escapeHtml(user)}</span> · ${escapeHtml(mode)}</h1>` +
+    `<h1>${icons}<span class="u">${escapeHtml(user)}</span> · ${escapeHtml(label)}</h1>` +
     `<div class="stats">` +
     statBlock(unplayed.length, "unplayed", true, "unplayed") +
     statFraction(playedCount, total, "played", "played") +
@@ -281,7 +324,7 @@ export function renderModePage(user: string, mode: Mode, result: ModeResult): Re
 
   const list = unplayed.length
     ? `<ul class="grid" id="unplayed-grid">${unplayed.map((c) => chartCard(c)).join("")}</ul>`
-    : `<div class="empty">🎉 Every ${escapeHtml(mode)} chart has been played!</div>`;
+    : `<div class="empty">🎉 Every ${escapeHtml(label)} chart has been played!</div>`;
 
   // Played but not passed: a secondary section below the unplayed list, each
   // card carrying the player's best failing score. live.js can create this
@@ -298,21 +341,59 @@ export function renderModePage(user: string, mode: Mode, result: ModeResult): Re
     `Live — charts cross off as ${escapeHtml(user)} clears them</div>`;
 
   const links = `<div class="footer-links">` +
-    `<a href="?user=${enc}&mode=${mode}&format=json">JSON</a>` +
-    `<a href="?user=${enc}&mode=${mode}&format=csv">CSV</a>` +
+    `<a href="${pageHref(user, modes, level, "&format=json")}">JSON</a>` +
+    `<a href="${pageHref(user, modes, level, "&format=csv")}">CSV</a>` +
     `</div>`;
 
   return htmlPage(
-    `${user} · ${mode} · SMX unplayed`,
+    `${user} · ${label} · SMX unplayed`,
     header + tabs + list + failedSection + liveNote + links,
     liveTail(user) + TAB_SCRIPT,
   );
 }
 
-export function renderSummaryPage(user: string, result: SummaryResult): Response {
-  const enc = encodeURIComponent(user);
+// The "combine modes" panel on the summary page: pick any set of modes (with
+// one-click single/double presets) plus an optional level, and land on one
+// merged list. A plain GET form — repeated mode= params and an empty level=
+// are both accepted by the handler — so it works without JS.
+function combinePanel(user: string, level: LevelRange | null, levels: number[]): string {
+  const checks = VALID_MODES.map((m) =>
+    `<label class="combo-mode"><input type="checkbox" name="mode" value="${m}" />` +
+    `${diffIcon(m, true)}${escapeHtml(m)}</label>`
+  ).join("");
+  // Preselect the current filter only when it's a single level.
+  const sel = level && level.min === level.max ? level.min : null;
+  const opts = `<option value="">any level</option>` +
+    levels.map((l) => `<option value="${l}"${l === sel ? " selected" : ""}>Lv ${l}</option>`)
+      .join("");
+  const preset = (name: string) =>
+    `<a class="combo-preset" href="${pageHref(user, MODE_PRESETS[name], level)}">` +
+    `All ${escapeHtml(PRESET_LABELS[name])}</a>`;
+  return `<section class="combine">` +
+    `<h2 class="section-title">Combine modes</h2>` +
+    `<p class="combine-hint">See one list across categories — e.g. every level-12 chart on a single pad.</p>` +
+    `<div class="combo-presets">${preset("single")}${preset("double")}</div>` +
+    `<form method="get" action="" class="combo-form">` +
+    `<input type="hidden" name="user" value="${escapeHtml(user)}" />` +
+    `<div class="combo-modes">${checks}</div>` +
+    `<div class="combo-go"><select name="level" aria-label="Level">${opts}</select>` +
+    `<button type="submit">View</button></div>` +
+    `</form></section>`;
+}
+
+export function renderSummaryPage(
+  user: string,
+  result: SummaryResult,
+  level: LevelRange | null,
+  levels: number[],
+): Response {
+  const levelNote = level
+    ? `<div class="levelnote">Showing ${escapeHtml(levelLabel(level))} charts only · ` +
+      `<a href="${pageHref(user)}">all levels</a></div>`
+    : "";
   const header = `<header class="page">` +
     `<h1>SMX unplayed · <span class="u">${escapeHtml(user)}</span></h1>` +
+    levelNote +
     `<div class="stats">${statBlock(result.totalUnplayed, "total unplayed", true)}</div>` +
     `</header>`;
 
@@ -325,7 +406,7 @@ export function renderSummaryPage(user: string, result: SummaryResult): Response
     const passedRow = s.failed_count > 0
       ? `<div class="sub">${escapeHtml(passed)} / ${escapeHtml(total)} passed (${pctComplete(passed, total)}%)</div>`
       : "";
-    return `<a class="modecard" href="?user=${enc}&mode=${m}">` +
+    return `<a class="modecard" href="${pageHref(user, [m], level)}">` +
       `<div class="modehd">${diffIcon(m)}<h2>${escapeHtml(m)}</h2></div>` +
       `<div class="big">${escapeHtml(s.unplayed_count)} <span class="unit">unplayed</span></div>` +
       `<div class="sub">${escapeHtml(s.played_count)} / ${escapeHtml(total)} played (${pctComplete(s.played_count, total)}%)</div>` +
@@ -334,11 +415,14 @@ export function renderSummaryPage(user: string, result: SummaryResult): Response
   }).join("");
 
   const links = `<div class="footer-links">` +
-    `<a href="?user=${enc}&format=json">JSON</a>` +
-    `<a href="?user=${enc}&format=json&details=true">JSON (with song lists)</a>` +
+    `<a href="${pageHref(user, null, level, "&format=json")}">JSON</a>` +
+    `<a href="${pageHref(user, null, level, "&format=json&details=true")}">JSON (with song lists)</a>` +
     `</div>`;
 
-  return htmlPage(`${user} · SMX unplayed`, header + `<ul class="modes">${cards}</ul>` + links);
+  return htmlPage(
+    `${user} · SMX unplayed`,
+    header + `<ul class="modes">${cards}</ul>` + combinePanel(user, level, levels) + links,
+  );
 }
 
 export function renderModeCsv(unplayed: UnplayedChart[]): Response {

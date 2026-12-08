@@ -40,7 +40,7 @@ two static browser assets.
 - **`src/index.ts`** (Worker entry) — `fetch` → `main.ts`, `scheduled` →
   `cron.ts`, dispatching on the cron expression.
 - **`src/main.ts`** (HTTP handler) — routing and content negotiation only.
-  Dispatches on `?user`, `?mode`, `?format`, `?details`. `?format` wins;
+  Dispatches on `?user`, `?mode`, `?level`, `?format`, `?details`. `?format` wins;
   otherwise browsers (Accept: text/html) get HTML and everything else gets JSON.
   No `mode` → all-modes summary; with `mode` → that mode's unplayed/failed
   lists. `?details=true` (JSON, no-mode only) expands each `modes.<mode>` entry
@@ -121,6 +121,14 @@ JSON only for now; no `?format=html` rendering yet.
   573.no `difficulty_name` values via `MODE_DIFF_NAMES` (e.g. `easy` →
   `["easy","easy2"]`), and those names map to display labels via `DIFF_DISPLAY`
   (`easy2` → `easy+`). Keep these three in sync when touching modes.
+- **Combined modes and levels.** `?mode` takes any set of modes (comma list or
+  repeated params) plus the `MODE_PRESETS` `single`/`double`; `parseModes`
+  normalizes to `VALID_MODES` order and `modeParamValue` gives the canonical
+  echo. A multi-mode request is just `computeUnplayed` over the union, so the
+  mode page, JSON, CSV and `live.js` need no special case. `?level` (`12` or
+  `10-14`, `parseLevel`) is a server-side filter applied to every view,
+  including `computeSummary`; the mode page's level tabs are a separate,
+  client-side filter within the result.
 - **passed vs. played-but-not-passed.** A chart is *played* if any score exists,
   *passed* if any attempt cleared. Scores are fetched grouped by
   `(song_chart_id, cleared)` so each chart yields up to two rows (best passing,

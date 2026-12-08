@@ -27,6 +27,75 @@ export const MODE_DIFF_NAMES: Record<Mode, string[]> = {
   full: ["full", "full2"],
 };
 
+// Named groups of modes that `?mode=` accepts alongside the individual modes,
+// for the common "every chart on one pad" views. Expanded by parseModes.
+export const MODE_PRESETS: Record<string, readonly Mode[]> = {
+  single: ["beginner", "easy", "hard", "wild"],
+  double: ["dual", "full"],
+};
+
+// Parse one or more `mode` query values into a deduplicated mode list in
+// VALID_MODES order. Each value may be a comma-separated list mixing modes and
+// preset names (`mode=easy,hard`, `mode=single`, `mode=easy&mode=hard`). Empty
+// tokens are ignored, so an empty list means "no mode" (the summary).
+export function parseModes(raw: string[]): { modes: Mode[] } | { error: string } {
+  const picked = new Set<Mode>();
+  for (const token of raw.flatMap((r) => r.split(","))) {
+    const t = token.trim().toLowerCase();
+    if (!t) continue;
+    if (t in MODE_PRESETS) {
+      for (const m of MODE_PRESETS[t]) picked.add(m);
+    } else if ((VALID_MODES as readonly string[]).includes(t)) {
+      picked.add(t as Mode);
+    } else {
+      return {
+        error: `Invalid mode "${t}". Must be one or more (comma-separated) of: ` +
+          [...VALID_MODES, ...Object.keys(MODE_PRESETS)].join(", "),
+      };
+    }
+  }
+  return { modes: VALID_MODES.filter((m) => picked.has(m)) };
+}
+
+// The canonical `mode` value for a mode list: a preset name when the list is
+// exactly a preset, otherwise the comma-joined modes.
+export function modeParamValue(modes: readonly Mode[]): string {
+  const key = modes.join(",");
+  for (const [name, preset] of Object.entries(MODE_PRESETS)) {
+    if (preset.join(",") === key) return name;
+  }
+  return key;
+}
+
+// Inclusive chart-level (difficulty number) range from `?level=`.
+export interface LevelRange {
+  min: number;
+  max: number;
+}
+
+// Parse `?level=`: a single level (`12`) or an inclusive range (`10-14`).
+// Missing or empty means no level filter (null).
+export function parseLevel(raw: string | null | undefined): LevelRange | null | { error: string } {
+  const t = raw?.trim();
+  if (!t) return null;
+  const m = /^(\d{1,2})(?:\s*-\s*(\d{1,2}))?$/.exec(t);
+  if (m) {
+    const min = Number(m[1]);
+    const max = m[2] != null ? Number(m[2]) : min;
+    if (min <= max) return { min, max };
+  }
+  return { error: 'Invalid level. Use a level like "12" or an inclusive range like "10-14".' };
+}
+
+function inLevel(lvl: number, level: LevelRange | null | undefined): boolean {
+  return !level || (lvl >= level.min && lvl <= level.max);
+}
+
+// Every distinct chart level among the enabled charts, ascending.
+export function chartLevels(data: ChartData): number[] {
+  return [...new Set(data.charts.map((c) => c.difficulty))].sort((a, b) => a - b);
+}
+
 // Map 573.no difficulty_name → user-facing display name
 const DIFF_DISPLAY: Record<string, string> = {
   basic: "beginner",
@@ -440,14 +509,23 @@ export async function getBests(user: string): Promise<ChartScore[]> {
 
 // ---- Computation ----------------------------------------------------------
 
-// The unplayed charts for one mode (never scored), plus the charts the player
-// has played but never passed (with their best failing score), plus how many of
-// that mode's charts the player has played at all. Counts plays against the live
+// The unplayed charts across the given modes (never scored), plus the charts
+// the player has played but never passed (with their best failing score), plus
+// how many of those charts the player has played at all — optionally narrowed
+// to a chart-level range. Passing several modes is the cross-category view
+// (e.g. every level-12 chart on a single pad). Counts plays against the live
 // enabled-chart set so scores on since-disabled charts can't push played +
 // unplayed past the total. A failed chart still counts as played.
-export function computeUnplayed(data: ChartData, mode: Mode, scores: ChartScore[]): ModeResult {
-  const diffNames = MODE_DIFF_NAMES[mode];
-  const charts = data.charts.filter((c) => diffNames.includes(c.difficulty_name));
+export function computeUnplayed(
+  data: ChartData,
+  modes: readonly Mode[],
+  scores: ChartScore[],
+  level?: LevelRange | null,
+): ModeResult {
+  const diffNames = new Set(modes.flatMap((m) => MODE_DIFF_NAMES[m]));
+  const charts = data.charts.filter(
+    (c) => diffNames.has(c.difficulty_name) && inLevel(c.difficulty, level),
+  );
   const songMap = new Map(data.songs.map((s) => [s._id, s]));
   const scoreById = new Map(scores.map((s) => [s.song_chart_id, s]));
 
@@ -482,25 +560,30 @@ export function computeUnplayed(data: ChartData, mode: Mode, scores: ChartScore[
   return { unplayed, failed, playedCount };
 }
 
-// All-modes summary. Intersects the player's scored chart ids with the live
-// enabled-chart set (rather than subtracting raw play counts) so plays on
-// since-disabled charts don't undercount unplayed or disagree with mode lists.
-// `failed_count` is the played-but-not-passed subset of played_count.
-export function computeSummary(data: ChartData, scores: ChartScore[]): SummaryResult {
-  const enabledIds = new Set(data.charts.map((c) => c._id));
+// All-modes summary, optionally narrowed to a chart-level range. Walks the live
+// enabled-chart set and looks each chart up in the player's scores (rather than
+// subtracting raw play counts) so plays on since-disabled charts don't
+// undercount unplayed or disagree with mode lists. `failed_count` is the
+// played-but-not-passed subset of played_count.
+export function computeSummary(
+  data: ChartData,
+  scores: ChartScore[],
+  level?: LevelRange | null,
+): SummaryResult {
+  const scoreById = new Map(scores.map((s) => [s.song_chart_id, s]));
 
   const totalByDiff = new Map<string, number>();
-  for (const c of data.charts) {
-    totalByDiff.set(c.difficulty_name, (totalByDiff.get(c.difficulty_name) ?? 0) + 1);
-  }
-
   const playedByDiff = new Map<string, number>();
   const failedByDiff = new Map<string, number>();
-  for (const sc of scores) {
-    if (!enabledIds.has(sc.song_chart_id)) continue; // skip plays on disabled charts
-    const d = sc.difficulty_name;
-    playedByDiff.set(d, (playedByDiff.get(d) ?? 0) + 1);
-    if (!sc.passed) failedByDiff.set(d, (failedByDiff.get(d) ?? 0) + 1);
+  const bump = (m: Map<string, number>, d: string) => m.set(d, (m.get(d) ?? 0) + 1);
+  for (const c of data.charts) {
+    if (!inLevel(c.difficulty, level)) continue;
+    const d = c.difficulty_name;
+    bump(totalByDiff, d);
+    const sc = scoreById.get(c._id);
+    if (!sc) continue;
+    bump(playedByDiff, d);
+    if (!sc.passed) bump(failedByDiff, d);
   }
 
   const summary: ModeSummary = {};
